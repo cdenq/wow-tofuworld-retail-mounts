@@ -16,19 +16,28 @@ them fly) and 1,975 companion pets.
   hand out the Fossilized Raptor and Fossilized Hatchling; until a module covers the rest, a GM
   hands them out.
 
+## Riding tiers (Tofu Worldview fork)
+
+This fork (branch `tofu` of cdenq/wow-tofuworld-retail-mounts, deployed as `mod-retail-collection`) makes the mounts behave like stock 3.3.5a mounts. Every mount row gets a tier from `tools/tiers.py`:
+
+| Tier | Which rows | Speed | Riding needed | Spell copies |
+|---|---|---|---|---|
+| ground | kind `mount` | +100% | Journeyman (150) | Amani War Bear (43688) |
+| flyer | kind `flyer` | +280% flying, +100% on the ground; summoned only where flying mounts can fly | Artisan (300) | Swift Blue Gryphon (32242) |
+| scaling | ids in `data/scaling.tsv` | +60% on the ground below Journeyman Riding, +100% from it; a scaling `flyer` also flies (+150% with Expert, +280% with Artisan Riding) through wow-mod-retail-pets' flyer script | Apprentice (75) | Amani War Bear (43688) |
+
+- To make a mount scaling, add its id and name to `data/scaling.tsv` (tab-separated, header `id	name`), then run `python3 tools/retier_sql.py` to rewrite the module SQL and commit both. The client patch picks the change up the next time `build_items.py` runs.
+- `tools/retier_sql.py` applies the tiers to `data/sql/db-world/mod_retail_collection.sql` in place (spell fields, descriptions, item riding requirement, spell_script_names), without the client or the retail cache; `build_items.py` writes the same rows when it runs with `--sql`.
+- The scaling speed is the spell script `spell_retail_mounts_scaling` (`src/RetailMountsScaling.cpp`).
+- The item's riding requirement is what account-wide mount sharing reads (mod-account-bound), so a character only gets a mount it can ride.
+
 ## How they work
 
-- **Mounts** are ground mounts like the stock epic ones: +100% speed, usable with Apprentice
-  Riding, and the stock mount speed rules of your server apply (a mod that scales mount speed by
-  level scales these too). They are on the Mounts skill line, so a module that shares mounts
-  across an account shares these.
+- **Mounts** follow stock riding tiers (Tofu Worldview fork; see Riding tiers below). They are on the Mounts skill line, so a module that shares mounts across an account shares these.
 - **Summon sounds** are retail's: each mount plays the sound retail plays when it is summoned (a
   horse's whinny, a drake's call, the Chaos-Forged Gryphon's battle shout and wind gust). A mount
   retail gives none plays its creature's aggro sound.
-- **Flyers** are the same ground mount, bound to
-  [wow-mod-retail-pets](https://github.com/buildthehomelab/wow-mod-retail-pets)' flyer script: with
-  Expert or Artisan Riding they fly where flying mounts can, like retail's mounts. Without that
-  module on the server they stay on the ground (and the server logs that the script is missing).
+- **Flyers** are stock epic flying mounts (see Riding tiers below); only the scaling ones use [wow-mod-retail-pets](https://github.com/buildthehomelab/wow-mod-retail-pets)' flyer script.
 - **Pets** are companions like the stock ones, summoned from the Pets tab. The 157 whose retail species has a
   summon sound play it; the others play the stock companion sound.
 - **Several looks:** a retail mount or pet with more than one look (faction colours, a pet's

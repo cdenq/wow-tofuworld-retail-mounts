@@ -30,10 +30,7 @@ built on --sound-dbc: the SoundEntries.dbc and CreatureSoundData.dbc the client 
 patch (z40's). The weather patch, which loads later and carries SoundEntries.dbc too, is built on
 this patch's copy.
 
-A `flyer` is a mount that also flies where flying mounts can: the same ground mount spell, bound to
-wow-mod-retail-pets' flyer script (spell_retail_pets_flyer), which adds flight by riding skill.
-Without that module on the server a flyer is a ground mount, and the server logs that the script
-is missing.
+Tofu Worldview: every mount gets a riding tier (tools/tiers.py): a `mount` row is a stock epic ground mount (Journeyman Riding), a `flyer` row a stock epic flying mount (Artisan Riding, flying areas only), and the ids in data/scaling.tsv scale with riding skill from Apprentice Riding (a scaling flyer also flies through wow-mod-retail-pets' flyer script, spell_retail_pets_flyer).
 
 The creatures wear wow-mod-retail-library's looks (the `displays` column, at random when there are
 several, like retail's breeds and faction colours), so the server needs that module and the client
@@ -54,6 +51,7 @@ import sys
 import tempfile
 
 import dbcmpq
+import tiers
 from dbcmpq import add_string, read_dbc, string_at, template, upsert, write_dbc
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -66,7 +64,6 @@ ITEM_SPELLTRIGGER_LEARN = 6
 ITEM_CLASS_MISC = 15
 SKILL_RIDING, RIDING_APPRENTICE = 762, 75
 UNSET = 0xFFFFFFFF
-FLYER_SCRIPT = "spell_retail_pets_flyer"
 
 # What a row of each kind becomes (the same as wow-mod-retail-pets' pets and mounts):
 #   spell     Spell.dbc row the summon spell copies: Bombay Cat and Amani War Bear
@@ -99,7 +96,7 @@ DESCRIPTION_MAX = 255  # item_template.description
 SQL_CHUNK = 500        # rows per INSERT
 
 
-def load_collection(path):
+def load_collection(path, scaling_path=tiers.SCALING):
     with open(path, encoding="utf-8") as f:
         rows = list(csv.DictReader(f, delimiter="\t"))
     for r in rows:
@@ -119,6 +116,14 @@ def load_collection(path):
             r["icon_fdid"] = 0
     if len({r["id"] for r in rows}) != len(rows):
         sys.exit("%s: two rows share an id" % path)
+    scaling = tiers.load_scaling(scaling_path)
+    tiers.check_scaling(rows, scaling)
+    for r in rows:
+        r["tier"] = tiers.tier_of(r["kind"], r["id"], scaling)
+        if r["tier"]:
+            t = tiers.TIERS[r["tier"]]
+            flags, skill, _, bonding, bag, quality = r["k"]["item"]
+            r["k"] = dict(r["k"], spell=t["spell"], text=t["text"], item=(flags, skill, t["rank"], bonding, bag, quality))
     return rows
 
 
@@ -199,12 +204,15 @@ def patch_dbcs(files, rows, args, tmp):
     items[:] = [r for r in items if not BLOCK[0] <= r[0] <= BLOCK[1]]
     displays[:] = [r for r in displays if not BLOCK[0] <= r[0] <= BLOCK[1]]
     icons[:] = [r for r in icons if not BLOCK[0] <= r[0] <= BLOCK[1]]
-    templates = {k: template(spells, v["spell"], "Spell.dbc row") for k, v in KINDS.items()}
+    templates = {s: template(spells, s, "Spell.dbc row") for s in {v["spell"] for v in KINDS.values()} | {t["spell"] for t in tiers.TIERS.values()}}
+    changed = {i: v for i, v in enumerate(templates[tiers.SPELL_FLYER]) if v != templates[tiers.SPELL_GROUND][i] and i not in (0, F_EFFECT_MISC, F_VISUAL, F_ICON) and i not in STRING_FIELDS}
+    if changed != tiers.FLYER_FROM_GROUND:
+        print("WARNING: Spell.dbc rows %d and %d differ in %s, not in tiers.FLYER_FROM_GROUND: retier_sql.py would not match this build" % (tiers.SPELL_GROUND, tiers.SPELL_FLYER, changed))
     item_display = template(displays, TEMPLATE_ITEM_DISPLAY, "ItemDisplayInfo.dbc row")
 
     new_spells, new_icons = [], 0
     for r in rows:
-        spell = list(templates[r["kind"]])
+        spell = list(templates[r["k"]["spell"]])
         spell[0] = r["id"]
         spell[F_EFFECT_MISC] = r["id"]
         spell[F_ICON] = r["id"]
@@ -309,6 +317,13 @@ def inserts(f, head, lines):
         f.write(head + "\n" + ",\n".join(lines[i:i + SQL_CHUNK]) + ";\n")
 
 
+SCRIPTS_COMMENT = "-- Scaling mounts (data/scaling.tsv) change ground speed by riding skill (this module's script); scaling flyers also fly by wow-mod-retail-pets' script.\n"
+
+
+def script_rows(rows):
+    return ["(%d, %s)" % (r["id"], sql_str(s)) for r in rows if r["tier"] for s in tiers.TIERS[r["tier"]]["scripts"]]
+
+
 def write_sql(path, rows, new_spells):
     def spell_value(i, v):
         if i in STRING_FIELDS:
@@ -347,10 +362,11 @@ def write_sql(path, rows, new_spells):
         f.write("DELETE FROM `skilllineability_dbc` WHERE `ID` BETWEEN %d AND %d;\n" % BLOCK)
         inserts(f, "INSERT INTO `skilllineability_dbc` (`ID`, `SkillLine`, `Spell`, `RaceMask`, `ClassMask`, `ExcludeRace`, `ExcludeClass`, `MinSkillLineRank`, `SupercededBySpell`, `AcquireMethod`, `TrivialSkillLineRankHigh`, `TrivialSkillLineRankLow`, `CharacterPoints_1`, `CharacterPoints_2`) VALUES",
                 ["(%d, %d, %d, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0)" % (r["id"], r["k"]["skill"], r["id"]) for r in rows])
-        f.write("-- Flyers fly by wow-mod-retail-pets' script.\n")
+        f.write(SCRIPTS_COMMENT)
         f.write("DELETE FROM `spell_script_names` WHERE `spell_id` BETWEEN %d AND %d;\n" % BLOCK)
-        inserts(f, "INSERT INTO `spell_script_names` (`spell_id`, `ScriptName`) VALUES",
-                ["(%d, %s)" % (r["id"], sql_str(FLYER_SCRIPT)) for r in rows if r["kind"] == "flyer"])
+        scripts = script_rows(rows)
+        if scripts:
+            inserts(f, "INSERT INTO `spell_script_names` (`spell_id`, `ScriptName`) VALUES", scripts)
         f.write("\n")
 
         f.write("-- The items that teach them.\n")
